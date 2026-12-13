@@ -26,6 +26,7 @@
 """
 import argparse
 import ctypes
+import io
 import json
 import os
 import sys
@@ -73,6 +74,104 @@ def hold():
         input("\nלסגירה — Enter.")
     except Exception:
         pass
+
+
+# ───────────────────────── לוג ─────────────────────────
+# ⚠️ נכתב לתיקיית המשתמש ולא ליד ה-exe: ה-exe עשוי לשבת על
+#    שולחן העבודה, בכונן רשת או בתיקייה מוגנת שאין בה הרשאת
+#    כתיבה — ואז הלוג עצמו נכשל בדיוק כשצריך אותו.
+LOG_DIR = os.path.join(os.environ.get("LOCALAPPDATA")
+                       or os.path.expanduser("~"), "KlikerElitzur")
+LOG_PATH = None
+LOG_WHY = u""      # למה אין לוג — ולא ניחוש
+_log_fh = None
+
+
+def log_open():
+    global LOG_PATH, LOG_WHY, _log_fh
+    try:
+        if not os.path.isdir(LOG_DIR):
+            os.makedirs(LOG_DIR)
+        LOG_PATH = os.path.join(LOG_DIR, time.strftime("bridge-%Y%m%d.log"))
+        _log_fh = io.open(LOG_PATH, "a", encoding="utf-8", errors="replace")
+        _log_fh.write(u"\n" + u"=" * 60 + u"\n")
+    except Exception as e:
+        # ⚠️ לא except סתום. כשהלוג עצמו נכשל, הסיבה היא הדבר
+        #    היחיד שיש — וההודעה "אין הרשאה" הייתה ניחוש שגוי.
+        LOG_PATH = None            # בלי לוג עדיין רצים; לא נופלים בגללו
+        _log_fh = None
+        LOG_WHY = u"%s: %s" % (type(e).__name__, e)
+
+
+def log(msg, show=True):
+    """שורה אחת ללוג, וברירת המחדל גם למסך."""
+    line = u"%s  %s" % (time.strftime("%H:%M:%S"), msg)
+    if show:
+        print(msg)
+    if _log_fh:
+        try:
+            _log_fh.write(line + u"\n")
+            _log_fh.flush()
+        except Exception:
+            pass
+
+
+def log_only(msg):
+    log(msg, show=False)
+
+
+def explain(e):
+    """
+    תרגום שגיאה לסיבה סבירה ולפעולה. זה ההבדל בין
+    "HTTPError 403" לבין "הסינון חוסם את הכתובת".
+    """
+    import socket
+    import ssl
+    txt = u"%s: %s" % (type(e).__name__, e)
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code == 418:
+            return txt, u"הסינון (נטפרי) חוסם את הכתובת. יש לבקש אישור לאתר."
+        if e.code == 403:
+            return txt, u"השרת דחה את המפתח. ודא שהגרסה עדכנית."
+        if e.code == 404:
+            return txt, u"אין כרגע סבב פעיל, או שהטוקן שגוי."
+        if 500 <= e.code < 600:
+            return txt, u"תקלה זמנית בשרת. נסה שוב בעוד דקה."
+        return txt, u"השרת החזיר שגיאה %d." % e.code
+    if isinstance(e, ssl.SSLError):
+        return txt, u"תקלת אבטחה בחיבור — לרוב הסינון חותם מחדש את התעודה."
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return txt, u"השרת לא ענה בזמן. בדוק חיבור אינטרנט."
+    if isinstance(e, urllib.error.URLError):
+        return txt, u"אין חיבור לאינטרנט, או שהכתובת חסומה."
+    if isinstance(e, OSError) and getattr(e, "winerror", None) == 126:
+        return txt, u"ספריית המקלט לא נטענה. ייתכן שאנטי-וירוס מחק חלק מהקובץ."
+    return txt, u""
+
+
+def diag(base):
+    """
+    בדיקה עצמית בפתיחה. כל שורה כאן היא תקלה שכבר קרתה למישהו.
+    """
+    import platform
+    import socket
+    log(u"גרסה 1.1  ·  %s  ·  %s"
+        % (platform.platform(), platform.architecture()[0]))
+    if LOG_PATH:
+        log(u"לוג: %s" % LOG_PATH)
+    else:
+        log(u"\u26a0  לא ניתן לכתוב לוג ל-%s" % LOG_DIR)
+        if LOG_WHY:
+            log(u"    הסיבה: %s" % LOG_WHY)
+    if FROZEN and not os.path.isdir(os.path.join(BUNDLE, "dll")):
+        log(u"\u26a0  ספריות המקלט חסרות מהחבילה — ייתכן שאנטי-וירוס "
+            u"מחק אותן. הוצא את הקובץ מההסגר והרץ שוב.")
+    try:
+        socket.gethostbyname(urllib.parse.urlparse(base).hostname)
+        log_only(u"DNS תקין עבור %s" % base)
+    except Exception as e:
+        txt, hint = explain(e)
+        log(u"\u26a0  שם האתר אינו נפתר. %s" % (hint or txt))
 
 DEVICE_TYPES = [(3, "RF219"), (1, "RF217"), (2, "RF218"), (4, "RF215")]
 MT_STUDENT = 2
@@ -141,9 +240,17 @@ def api(base, path, params, timeout=8, post=False):
     url = base.rstrip("/") + path + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, method="POST" if post else "GET",
                                  data=b"" if post else None,
-                                 headers={"user-agent": "trix-bridge/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+                                 headers={"user-agent": "trix-bridge/1.1"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = r.read().decode("utf-8")
+        log_only(u"%s %s -> %s" % ("POST" if post else "GET", path, body[:300]))
+        return json.loads(body)
+    except Exception as e:
+        txt, hint = explain(e)
+        log_only(u"%s %s נכשל — %s %s" % ("POST" if post else "GET",
+                                          path, txt, hint))
+        raise
 
 
 def main():
@@ -162,21 +269,25 @@ def main():
     ap.add_argument("--max-id", type=int, default=2000)
     a = ap.parse_args()
 
+    log_open()
     print("גשר השלטים — טריוויה")
+    print("─" * 52)
+    log_only(u"שורת הפקודה: %s" % " ".join(sys.argv[1:]))
+    diag(a.base)
     print("─" * 52)
 
     # ⚠️ Trix Receiver נסגרת כאן ולא ב-cmd: היא עולה לבד ברקע, והיא
     #    גונבת את המקלט בשקט — כל לחיצה נמסרת פעם אחת בלבד למי שדגם
     #    אותה ראשון, בלי שום הודעת שגיאה בצד שלנו.
     if trix_running():
-        print("Trix Receiver פתוחה — סוגר אותה כדי לשחרר את המקלט…")
+        log("Trix Receiver פתוחה — סוגר אותה כדי לשחרר את המקלט…")
         try:
             import subprocess
             subprocess.run(["taskkill", "/F", "/IM", "Trix Receiver.exe"],
                            capture_output=True, timeout=10)
             time.sleep(2)
         except Exception:
-            print("⚠️  הסגירה נכשלה. סגור אותה ידנית ונסה שוב.")
+            log("⚠️  הסגירה נכשלה. סגור אותה ידנית ונסה שוב.")
         print()
 
     # עם מפתח אין מה להקליד: השרת אומר מה רץ עכשיו.
@@ -185,9 +296,9 @@ def main():
             r = api(a.base, "/api/clicker/active", {"key": a.key})
             a.id = r.get("id") or ""
         except Exception as e:
-            print("לא הצלחתי לאתר את הסבב הפעיל (%s)" % e)
+            log("לא הצלחתי לאתר את הסבב הפעיל (%s)" % e)
         if not a.id:
-            print("אין כרגע סבב פעיל. פתח את האירוע בדף הניהול,")
+            log("אין כרגע סבב פעיל. פתח את האירוע בדף הניהול,")
             print("והגשר יתפוס אותו לבד תוך חצי דקה.")
             print()
 
@@ -211,15 +322,15 @@ def main():
         sys.exit("אין חיבור לשרת (%s): %s" % (a.base, e))
     if st.get("error"):
         sys.exit("השרת: %s" % st["error"])
-    print("סבב: %s%s" % (st.get("title") or "חידון כיתה",
+    log("סבב: %s%s" % (st.get("title") or "חידון כיתה",
                          ("  ·  כיתה " + st["cls"]) if st.get("cls") else ""))
 
     d = load_dll(a.dll)
     buf = ctypes.create_string_buffer(256)
     if d.rf21x_getHidSerialNumber(0, buf, 256) > 0:
-        print("מקלט: %s" % buf.value.decode("ascii", "replace"))
+        log("מקלט: %s" % buf.value.decode("ascii", "replace"))
     else:
-        print("⚠️  המקלט אינו מזוהה — בדוק שהוא מחובר ל-USB")
+        log("⚠️  המקלט אינו מזוהה — בדוק שהוא מחובר ל-USB")
 
     dev = None
     for t, name in DEVICE_TYPES:
@@ -231,14 +342,14 @@ def main():
             d.rf21x_destoryDevice(cand)
     if not dev:
         sys.exit("לא ניתן לפתוח את המקלט. סגור את Trix Receiver ונסה שוב.")
-    print("דגם: %s" % model)
+    log("דגם: %s" % model)
 
     msg = d.rf21x_createMessageBuffer()
     # סוג הסבב מגיע מההגדרות שבאתר, אלא אם נמסר במפורש בשורת הפקודה
     quiz_type = a.quiz_type or int(st.get("quiz_type") or 3)
     if not d.rf21x_startQuiz(dev, quiz_type, -1, -1, 1):
         sys.exit("פתיחת הסבב במקלט נכשלה")
-    print("מאזין ללחיצות (סוג סבב %d).  Ctrl+C לעצירה." % quiz_type)
+    log("מאזין ללחיצות (סוג סבב %d).  Ctrl+C לעצירה." % quiz_type)
     print("─" * 52)
 
     sent = ok = 0
@@ -267,7 +378,7 @@ def main():
                         if new and new != a.id:
                             a.id = new
                             print("─" * 52)
-                            print("עברתי לסבב חדש: %s" % (r.get("title") or new))
+                            log("עברתי לסבב חדש: %s" % (r.get("title") or new))
                             print("─" * 52)
                     except Exception:
                         pass
@@ -286,47 +397,74 @@ def main():
                 r = api(a.base, "/api/clicker/press",
                         {"id": a.id, "keypad": keypad, "data": data}, post=True)
             except Exception as e:
-                print("שלט %-4d %-4s ✗ שגיאת רשת: %s" % (keypad, data, e))
+                _t, _h = explain(e)
+                log("שלט %-4d %-4s ✗ %s" % (keypad, data, _h or _t))
                 continue
             if r.get("registered"):
-                print("שלט %-4d → נרשם ל%s" % (keypad, r["registered"]["name"]))
+                log("שלט %-4d → נרשם ל%s" % (keypad, r["registered"]["name"]))
                 continue
             if r.get("counted"):
                 ok += 1
-                print("שלט %-4d %-4s ✓ %s" % (keypad, data, r.get("name") or ""))
+                log("שלט %-4d %-4s ✓ %s" % (keypad, data, r.get("name") or ""))
             else:
-                print("שלט %-4d %-4s · %s%s" % (
+                log("שלט %-4d %-4s · %s%s" % (
                     keypad, data, NOTES.get(r.get("note"), r.get("note") or "לא נספר"),
                     ("  (%s)" % r["name"]) if r.get("name") else ""))
     except KeyboardInterrupt:
         print()
     finally:
         print("─" * 52)
-        print("נקלטו %d לחיצות, מהן %d נספרו." % (sent, ok))
+        log("נקלטו %d לחיצות, מהן %d נספרו." % (sent, ok))
         d.rf21x_stopQuiz(dev)
         d.rf21x_close(dev)
         d.rf21x_destoryMessageBuffer(msg)
         d.rf21x_destoryDevice(dev)
 
 
+HELP = u"""
+\u05ea\u05e7\u05dc\u05d5\u05ea \u05e0\u05e4\u05d5\u05e6\u05d5\u05ea
+\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+  המקלט אינו מזוהה        הדונגל אינו מחובר, או שהשקע אינו עובד.
+                          נסה שקע USB אחר, ישירות במחשב ולא במפצל.
+  לא ניתן לפתוח את המקלט  Trix Receiver עלתה שוב ברקע. סגור אותה
+                          במנהל המשימות והרץ שוב.
+  אין כרגע סבב פעיל       האירוע לא נפתח עדיין, או שקונסולת המנחה
+                          לא נטענה. פתח אותה — הגשר יתפוס תוך 10 שניות.
+  הסינון חוסם             נטפרי. צריך לאשר את mosadnet.com.
+  הקובץ נעלם אחרי הורדה   אנטי-וירוס. הוצא מההסגר ואשר את הקובץ.
+  חלונות מזהיר בהפעלה     SmartScreen. "מידע נוסף" ואז "הפעל בכל זאת".
+  לחיצות נדחות            אינה תקלה בגשר — הסיבה מודפסת ליד כל לחיצה.
+"""
+
+
 if __name__ == "__main__":
     # ⚠️ ב-exe אין מי שיריץ pause. כל יציאה — רגילה, שגיאת
     #    sys.exit עם הודעה, או חריגה — חייבת להשאיר את ההודעה
     #    על המסך, אחרת מי שבאולם רואה חלון שנפתח ונסגר.
+    code = 0
     try:
         main()
     except SystemExit as e:
         if e.code not in (0, None):
             print()
             print(e.code)
-        if FROZEN:
-            hold()
-        raise SystemExit(0)
+            log_only(u"יציאה: %s" % e.code)
+            print(HELP)
+            code = 1
+    except KeyboardInterrupt:
+        pass
     except Exception:
         import traceback
-        traceback.print_exc()
-        if FROZEN:
-            hold()
-        raise SystemExit(1)
+        tb = traceback.format_exc()
+        print()
+        print(u"\u2717 תקלה לא צפויה.")
+        log_only(tb)
+        print(tb.strip().splitlines()[-1] if tb.strip() else u"")
+        print(HELP)
+        code = 1
+    if LOG_PATH:
+        print(u"\nהלוג המלא: %s" % LOG_PATH)
+        print(u"אפשר לשלוח את הקובץ הזה כדי שנראה מה קרה.")
     if FROZEN:
         hold()
+    raise SystemExit(code)
