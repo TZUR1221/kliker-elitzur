@@ -107,7 +107,11 @@ _log_fh = None
 UI = None
 NO_INPUT = False
 STATE = {"round": "", "device": "", "live": False,
-         "sent": 0, "ok": 0, "fail": ""}
+         "sent": 0, "ok": 0, "fail": "",
+         # ⚠️ הכתובות של המסכים. הגשר כבר יודע את הטוקן, ולכן
+         #    אין שום סיבה שמישהו יעתיק קישור ביד — ובמיוחד לא
+         #    בחיבור מרוחק, שבו העתקה בין המחשבים אינה עובדת.
+         "console": "", "screen": ""}
 
 
 def log_open():
@@ -366,6 +370,9 @@ def main():
     if st.get("error"):
         sys.exit("השרת: %s" % st["error"])
     STATE["round"] = st.get("title") or "חידון כיתה"
+    STATE["console"] = "%s/console?id=%s" % (a.base.rstrip("/"), a.id)
+    if st.get("view"):
+        STATE["screen"] = "%s/screen?v=%s" % (a.base.rstrip("/"), st["view"])
     log("סבב: %s%s" % (st.get("title") or "חידון כיתה",
                          ("  ·  כיתה " + st["cls"]) if st.get("cls") else ""))
 
@@ -427,6 +434,16 @@ def main():
                             a.id = new
                             print("─" * 52)
                             STATE["round"] = r.get("title") or new
+                            STATE["console"] = "%s/console?id=%s" % (
+                                a.base.rstrip("/"), new)
+                            try:
+                                st2 = api(a.base, "/api/clicker/state",
+                                          {"id": new}, timeout=5)
+                                if st2.get("view"):
+                                    STATE["screen"] = "%s/screen?v=%s" % (
+                                        a.base.rstrip("/"), st2["view"])
+                            except Exception:
+                                pass
                             log("עברתי לסבב חדש: %s" % (r.get("title") or new))
                             print("─" * 52)
                     except Exception:

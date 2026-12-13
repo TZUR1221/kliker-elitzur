@@ -101,8 +101,14 @@ class App:
         self.txt.tag_configure("er", foreground=BAD, justify="right")
         self.txt.tag_configure("hi", foreground=GOLD, justify="right")
 
-        self._btn(bar, "פתח את תיקיית היומן", self.open_log)
-        self._btn(bar, "נקה מסך", self.clear)
+        # ⚠️ הכפתורים האלה הם הדרך לפתוח את המסכים על מחשב
+        #    האולם. אין מה להקליד ואין מה להעתיק.
+        self.b_con = self._btn(bar, "פתח קונסולת מנחה",
+                               lambda: self.open_url("console"))
+        self.b_scr = self._btn(bar, "פתח מסך הקרנה",
+                               lambda: self.open_url("screen"))
+        self._btn(bar, "יומן", self.open_log)
+        self._btn(bar, "נקה", self.clear)
         tk.Label(bar, text="אין לסגור את החלון במהלך האירוע",
                  font=sml, bg=BG, fg=DIM, anchor="e").pack(side="right", padx=10)
 
@@ -136,6 +142,16 @@ class App:
             os.startfile(d)                      # noqa: S606 — חלונות בלבד
         except Exception:
             subprocess.Popen(["explorer", d])
+
+    def open_url(self, which):
+        url = self.bridge.STATE.get(which) or ""
+        if not url:
+            self.put("עוד לא ידוע איזה אירוע פעיל — רגע ונסה שוב.")
+            return
+        import webbrowser
+        webbrowser.open(url)
+        self.put("נפתח בדפדפן: %s"
+                 % ("קונסולת המנחה" if which == "console" else "מסך ההקרנה"))
 
     def clear(self):
         self.txt.configure(state="normal")
