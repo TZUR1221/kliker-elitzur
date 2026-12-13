@@ -68,14 +68,12 @@
 
 ---
 
----
-
 ## כשמשהו משתבש — יש לוג
 
 כל ריצה נכתבת לקובץ:
 
 ```
-%LOCALAPPDATA%\KlikerElitzurridge-YYYYMMDD.log
+%LOCALAPPDATA%\KlikerElitzur\bridge-YYYYMMDD.log
 ```
 
 הנתיב מודפס בחלון בשורה הראשונה, וגם בסוף כל יציאה. בלוג יושב הכול:
