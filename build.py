@@ -54,10 +54,12 @@ def main():
     if not os.path.exists(os.path.join(HERE, "_build_cfg.py")):
         die(u"חסר _build_cfg.py (BASE ו-KEY). ראה README.")
 
-    args = [sys.executable, "-m", "PyInstaller", "--onefile", "--console",
+    args = [sys.executable, "-m", "PyInstaller", "--onefile", "--noconsole",
             "--clean", "--noconfirm", "--name", NAME,
             "--icon", os.path.join(HERE, "kliker.ico"),
             "--paths", HERE, "--hidden-import", "_build_cfg",
+            "--hidden-import", "ui", "--hidden-import", "tkinter",
+            "--add-data", os.path.join(HERE, "kliker.ico") + ";.",
             "--distpath", os.path.join(HERE, "dist"),
             "--workpath", os.path.join(HERE, "build"),
             "--specpath", os.path.join(HERE, "build")]

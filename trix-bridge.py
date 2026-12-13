@@ -35,6 +35,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# ⚠ במצב חלון (--noconsole) אין stdout בכלל, ו-print מפיל את
+#   התוכנה לפני שהחלון נפתח.
+class _Null:
+    def write(self, *a):
+        return 0
+    def flush(self):
+        pass
+    def reconfigure(self, **k):
+        pass
+
+if sys.stdout is None:
+    sys.stdout = _Null()
+if sys.stderr is None:
+    sys.stderr = _Null()
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -86,6 +100,15 @@ LOG_PATH = None
 LOG_WHY = u""      # למה אין לוג — ולא ניחוש
 _log_fh = None
 
+# ───── גשר אל החלון הגרפי ─────
+# UI = פונקציה שמקבלת שורה. None = מצב שורת פקודה.
+# ⚠️ STATE הוא מה שהחלון מצייר. הלוגיקה לא יודעת על tkinter
+#    ולא מייבאת אותו — כך אפשר להריץ את הגשר גם בלי חלון.
+UI = None
+NO_INPUT = False
+STATE = {"round": "", "device": "", "live": False,
+         "sent": 0, "ok": 0, "fail": ""}
+
 
 def log_open():
     global LOG_PATH, LOG_WHY, _log_fh
@@ -107,7 +130,13 @@ def log(msg, show=True):
     """שורה אחת ללוג, וברירת המחדל גם למסך."""
     line = u"%s  %s" % (time.strftime("%H:%M:%S"), msg)
     if show:
-        print(msg)
+        if UI:
+            try:
+                UI(msg)
+            except Exception:
+                pass
+        else:
+            print(msg)
     if _log_fh:
         try:
             _log_fh.write(line + u"\n")
@@ -192,6 +221,15 @@ NOTES = {
     "closed": "הסבב נסגר",
     "registered": "נרשם",
 }
+
+
+def as_num(data):
+    """A→1, B→2… מה שהמנחה חושב עליו הוא מספר התשובה."""
+    if not data:
+        return "?"
+    c = data[0]
+    i = "ABCDEFGHIJ".find(c)
+    return str(i + 1) if i >= 0 else data
 
 
 def load_dll(folder):
@@ -304,6 +342,11 @@ def main():
 
     # אם גם זה לא הצליח — מקלידים ידנית. ⚠️ לא ב-cmd: ראה ההערה
     # ליד ap.add_argument.
+    # ⚠️ בחלון גרפי אין מי שיקליד, ו-input() היה תולה את החוט
+    #    לנצח בלי שאיש יידע למה.
+    if NO_INPUT and not a.id.strip():
+        sys.exit("אין כרגע סבב פעיל. פתח את קונסולת המנחה — "
+                 "הגשר יתפוס אותו לבד תוך עשר שניות.")
     while not a.id.strip():
         print("הדבק את מזהה הסבב — 16 התווים בכתובת הקונסולה אחרי id=")
         print("  …/console?id=XXXXXXXXXXXXXXXX")
@@ -322,6 +365,7 @@ def main():
         sys.exit("אין חיבור לשרת (%s): %s" % (a.base, e))
     if st.get("error"):
         sys.exit("השרת: %s" % st["error"])
+    STATE["round"] = st.get("title") or "חידון כיתה"
     log("סבב: %s%s" % (st.get("title") or "חידון כיתה",
                          ("  ·  כיתה " + st["cls"]) if st.get("cls") else ""))
 
@@ -330,7 +374,7 @@ def main():
     if d.rf21x_getHidSerialNumber(0, buf, 256) > 0:
         log("מקלט: %s" % buf.value.decode("ascii", "replace"))
     else:
-        log("⚠️  המקלט אינו מזוהה — בדוק שהוא מחובר ל-USB")
+        log("⚠️  המקלט אינו מזוהה. בדוק שהדונגל מחובר לשקע.")
 
     dev = None
     for t, name in DEVICE_TYPES:
@@ -341,15 +385,19 @@ def main():
         if cand:
             d.rf21x_destoryDevice(cand)
     if not dev:
-        sys.exit("לא ניתן לפתוח את המקלט. סגור את Trix Receiver ונסה שוב.")
-    log("דגם: %s" % model)
+        sys.exit("לא ניתן לפתוח את המקלט. ייתכן שתוכנת הקליטה "
+                 "של היצרן פתוחה ברקע — סגור אותה ונסה שוב.")
+    STATE["device"] = model
+    log_only("דגם: %s" % model)
 
     msg = d.rf21x_createMessageBuffer()
     # סוג הסבב מגיע מההגדרות שבאתר, אלא אם נמסר במפורש בשורת הפקודה
     quiz_type = a.quiz_type or int(st.get("quiz_type") or 3)
     if not d.rf21x_startQuiz(dev, quiz_type, -1, -1, 1):
         sys.exit("פתיחת הסבב במקלט נכשלה")
-    log("מאזין ללחיצות (סוג סבב %d).  Ctrl+C לעצירה." % quiz_type)
+    STATE["live"] = True
+    STATE["fail"] = ""
+    log("מאזין ללחיצות.")
     print("─" * 52)
 
     sent = ok = 0
@@ -378,6 +426,7 @@ def main():
                         if new and new != a.id:
                             a.id = new
                             print("─" * 52)
+                            STATE["round"] = r.get("title") or new
                             log("עברתי לסבב חדש: %s" % (r.get("title") or new))
                             print("─" * 52)
                     except Exception:
@@ -393,23 +442,28 @@ def main():
             if not data:
                 continue
             sent += 1
+            STATE["sent"] = sent
             try:
                 r = api(a.base, "/api/clicker/press",
                         {"id": a.id, "keypad": keypad, "data": data}, post=True)
             except Exception as e:
                 _t, _h = explain(e)
-                log("שלט %-4d %-4s ✗ %s" % (keypad, data, _h or _t))
+                log_only("שלט %d %s — %s" % (keypad, data, _t))
+                log("✗  שלט %d  ·  %s" % (keypad, _h or "שגיאת רשת"))
                 continue
             if r.get("registered"):
-                log("שלט %-4d → נרשם ל%s" % (keypad, r["registered"]["name"]))
+                log("נרשם:  %s  ·  שלט %d"
+                    % (r["registered"]["name"], keypad))
                 continue
             if r.get("counted"):
                 ok += 1
-                log("שלט %-4d %-4s ✓ %s" % (keypad, data, r.get("name") or ""))
+                STATE["ok"] = ok
+                log("✓  %s  ·  לחץ %s  ·  שלט %d"
+                    % (r.get("name") or "—", as_num(data), keypad))
             else:
-                log("שלט %-4d %-4s · %s%s" % (
-                    keypad, data, NOTES.get(r.get("note"), r.get("note") or "לא נספר"),
-                    ("  (%s)" % r["name"]) if r.get("name") else ""))
+                log("·  %s  ·  לחץ %s  ·  %s"
+                    % (r.get("name") or ("שלט %d" % keypad), as_num(data),
+                       NOTES.get(r.get("note"), r.get("note") or "לא נספר")))
     except KeyboardInterrupt:
         print()
     finally:
@@ -438,6 +492,16 @@ HELP = u"""
 
 
 if __name__ == "__main__":
+    # ⚠️ החלון הוא ברירת המחדל. --console מחזיר את המצב הישן,
+    #    והוא גם מה שרץ אם tkinter חסר מסיבה כלשהי.
+    if "--console" not in sys.argv:
+        try:
+            log_open()
+            import ui
+            ui.run(sys.modules[__name__])
+            raise SystemExit(0)
+        except ImportError:
+            pass
     # ⚠️ ב-exe אין מי שיריץ pause. כל יציאה — רגילה, שגיאת
     #    sys.exit עם הודעה, או חריגה — חייבת להשאיר את ההודעה
     #    על המסך, אחרת מי שבאולם רואה חלון שנפתח ונסגר.
